@@ -2,6 +2,10 @@
 
 A lightweight Windows 10 system tray utility that adds a compact, classic macOS-style vertical volume slider with native Windows 10 visuals. Zero external dependencies—single C# file.
 
+## Download
+
+Grab `MacVolumeMinimal.exe` from the [**Latest Release**](https://github.com/teckocko/MacVolume/releases/latest).
+
 ## Features
 
 - Compact vertical volume bar centered directly above the tray icon
@@ -12,7 +16,7 @@ A lightweight Windows 10 system tray utility that adds a compact, classic macOS-
 
 ## Usage
 
-1. Run `MacVolumeMinimal.exe` (pin the icon to your taskbar if it starts in the `^` overflow tray).
+1. Download and run `MacVolumeMinimal.exe` (pin the icon to your taskbar if it starts in the `^` overflow tray).
 2. *(Optional)* Right-click the tray icon → **Start with Windows**.
 3. *(Optional)* Hide the built-in Windows 10 volume icon under **Settings → Personalization → Taskbar → Turn system icons on or off → Volume → Off**.
 
