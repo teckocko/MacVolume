@@ -321,7 +321,7 @@ namespace MacVolumeMinimal
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 
         float _vol; bool _muted, _drag, _hoverSlider, _hoverBtn, _menuOpen, _dark, _accentBg; Color _accent;
-        DateTime _lastShow = DateTime.MinValue;
+        DateTime _lastShow = DateTime.MinValue, _lastMenuClose = DateTime.MinValue;
         readonly System.Windows.Forms.Timer _focusGuard = new System.Windows.Forms.Timer { Interval = 120 };
         const int BtnH = 24, TopY = 53, BotY = 167, ThumbW = 18, ThumbH = 8;
         public event Action Changed;
@@ -390,6 +390,7 @@ namespace MacVolumeMinimal
             menu.Closed += (s, e) =>
             {
                 _menuOpen = false;
+                _lastMenuClose = DateTime.UtcNow;
                 if (!Visible) return;
                 if (e.CloseReason == ToolStripDropDownCloseReason.AppFocusChange ||
                     (e.CloseReason == ToolStripDropDownCloseReason.AppClicked && !Bounds.Contains(Cursor.Position)))
@@ -430,7 +431,12 @@ namespace MacVolumeMinimal
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e); if (e.Button != MouseButtons.Left) return;
-            if (e.Y <= BtnH) { ShowDevices(); return; }
+            if (e.Y <= BtnH)
+            {
+                if ((DateTime.UtcNow - _lastMenuClose).TotalMilliseconds < 250) return;
+                ShowDevices();
+                return;
+            }
             _drag = true; Capture = true; SetFromY(e.Y);
         }
 
