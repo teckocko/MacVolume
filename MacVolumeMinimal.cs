@@ -318,9 +318,11 @@ namespace MacVolumeMinimal
     {
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 
         float _vol; bool _muted, _drag, _hoverSlider, _hoverBtn, _menuOpen, _dark, _accentBg; Color _accent;
         DateTime _lastShow = DateTime.MinValue;
+        readonly System.Windows.Forms.Timer _focusGuard = new System.Windows.Forms.Timer { Interval = 120 };
         const int BtnH = 24, TopY = 53, BotY = 167, ThumbW = 18, ThumbH = 8;
         public event Action Changed;
 
@@ -334,6 +336,12 @@ namespace MacVolumeMinimal
             KeyPreview = true;
             Size = new Size(42, 183);
             _dark = WinTheme.IsDark(); _accent = WinTheme.Accent(); _accentBg = WinTheme.UseAccentBg();
+            _focusGuard.Tick += (s, e) =>
+            {
+                if (!Visible) { _focusGuard.Stop(); return; }
+                if (_menuOpen || _drag || (DateTime.UtcNow - _lastShow).TotalMilliseconds < 220) return;
+                if (GetForegroundWindow() != Handle) { _focusGuard.Stop(); Hide(); }
+            };
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -362,6 +370,7 @@ namespace MacVolumeMinimal
             _lastShow = DateTime.UtcNow;
             Location = new Point(Math.Max(w.Left, Math.Min(w.Right - Width, x)), Math.Max(w.Top, Math.Min(w.Bottom - Height, y)));
             Invalidate(); Show(); Activate(); SetForegroundWindow(Handle);
+            _focusGuard.Start();
             _accent = WinTheme.Accent(); _accentBg = WinTheme.UseAccentBg(); _vol = Audio.GetVolume(); _muted = Audio.GetMute();
             Invalidate();
         }
@@ -378,7 +387,20 @@ namespace MacVolumeMinimal
                 menu.Items.Add(it);
             }
             _menuOpen = true;
-            menu.Closed += (s, e) => { _menuOpen = false; if (Visible) Activate(); };
+            menu.Closed += (s, e) =>
+            {
+                _menuOpen = false;
+                if (!Visible) return;
+                if (e.CloseReason == ToolStripDropDownCloseReason.AppFocusChange ||
+                    (e.CloseReason == ToolStripDropDownCloseReason.AppClicked && !Bounds.Contains(Cursor.Position)))
+                {
+                    _focusGuard.Stop();
+                    Hide();
+                    return;
+                }
+                _lastShow = DateTime.UtcNow;
+                BeginInvoke((Action)(() => { if (Visible) { Activate(); SetForegroundWindow(Handle); } }));
+            };
             Size ps = menu.GetPreferredSize(Size.Empty); Rectangle w = Screen.FromControl(this).WorkingArea;
             int mx = Math.Max(w.Left + 2, Math.Min(w.Right - ps.Width - 2, Left + Width / 2 - ps.Width / 2));
             int my = Top - ps.Height - 2; if (my < w.Top + 2) my = Top + BtnH;
