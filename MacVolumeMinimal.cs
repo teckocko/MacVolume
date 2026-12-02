@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Media;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -194,6 +195,37 @@ namespace MacVolumeMinimal
         }
     }
 
+    internal static class PopSound
+    {
+        static readonly byte[] Wav = GeneratePopWav();
+        static byte[] GeneratePopWav()
+        {
+            const int sr = 44100; int n = (int)(sr * 0.042), data = n * 2;
+            using (var ms = new MemoryStream(44 + data))
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); bw.Write(36 + data);
+                bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt ")); bw.Write(16);
+                bw.Write((short)1); bw.Write((short)1); bw.Write(sr); bw.Write(sr * 2); bw.Write((short)2); bw.Write((short)16);
+                bw.Write(System.Text.Encoding.ASCII.GetBytes("data")); bw.Write(data);
+                double phase = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    double t = (double)i / sr;
+                    double env = Math.Sin(Math.Min(1.0, t / 0.004) * Math.PI * 0.5) * Math.Exp(-t * 95.0);
+                    phase += 2.0 * Math.PI * (460.0 + 260.0 * Math.Exp(-t * 80.0)) / sr;
+                    bw.Write((short)Math.Max(short.MinValue, Math.Min(short.MaxValue, Math.Sin(phase) * env * 0.32 * 32767.0)));
+                }
+                return ms.ToArray();
+            }
+        }
+        public static void Play()
+        {
+            if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift) return;
+            try { new SoundPlayer(new MemoryStream(Wav, false)).Play(); } catch { }
+        }
+    }
+
     internal static class WinTheme
     {
         [DllImport("kernel32.dll", CharSet = CharSet.Auto)] static extern IntPtr LoadLibraryEx(string f, IntPtr h, uint fl);
@@ -318,11 +350,9 @@ namespace MacVolumeMinimal
     {
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 
-        float _vol; bool _muted, _drag, _hoverSlider, _hoverBtn, _menuOpen, _dark, _accentBg; Color _accent;
-        DateTime _lastShow = DateTime.MinValue, _lastMenuClose = DateTime.MinValue;
-        readonly System.Windows.Forms.Timer _focusGuard = new System.Windows.Forms.Timer { Interval = 120 };
+        float _vol; bool _muted, _drag, _hoverSlider, _hoverBtn, _menuOpen, _suppressMenuOpen, _dark, _accentBg; Color _accent;
+        DateTime _lastShow = DateTime.MinValue, _lastPop = DateTime.MinValue, _lastMenuClose = DateTime.MinValue;
         const int BtnH = 24, TopY = 53, BotY = 167, ThumbW = 18, ThumbH = 8;
         public event Action Changed;
 
@@ -336,12 +366,6 @@ namespace MacVolumeMinimal
             KeyPreview = true;
             Size = new Size(42, 183);
             _dark = WinTheme.IsDark(); _accent = WinTheme.Accent(); _accentBg = WinTheme.UseAccentBg();
-            _focusGuard.Tick += (s, e) =>
-            {
-                if (!Visible) { _focusGuard.Stop(); return; }
-                if (_menuOpen || _drag || (DateTime.UtcNow - _lastShow).TotalMilliseconds < 220) return;
-                if (GetForegroundWindow() != Handle) { _focusGuard.Stop(); Hide(); }
-            };
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -370,7 +394,6 @@ namespace MacVolumeMinimal
             _lastShow = DateTime.UtcNow;
             Location = new Point(Math.Max(w.Left, Math.Min(w.Right - Width, x)), Math.Max(w.Top, Math.Min(w.Bottom - Height, y)));
             Invalidate(); Show(); Activate(); SetForegroundWindow(Handle);
-            _focusGuard.Start();
             _accent = WinTheme.Accent(); _accentBg = WinTheme.UseAccentBg(); _vol = Audio.GetVolume(); _muted = Audio.GetMute();
             Invalidate();
         }
@@ -390,17 +413,19 @@ namespace MacVolumeMinimal
             menu.Closed += (s, e) =>
             {
                 _menuOpen = false;
+                Point pt = PointToClient(Cursor.Position);
+                bool insideFlyout = ClientRectangle.Contains(pt);
+                _suppressMenuOpen = insideFlyout && pt.Y <= BtnH;
                 _lastMenuClose = DateTime.UtcNow;
                 if (!Visible) return;
-                if (e.CloseReason == ToolStripDropDownCloseReason.AppFocusChange ||
-                    (e.CloseReason == ToolStripDropDownCloseReason.AppClicked && !Bounds.Contains(Cursor.Position)))
+                if (!insideFlyout && (e.CloseReason == ToolStripDropDownCloseReason.AppFocusChange || e.CloseReason == ToolStripDropDownCloseReason.AppClicked))
                 {
-                    _focusGuard.Stop();
+                    _drag = _hoverSlider = _hoverBtn = false;
                     Hide();
                     return;
                 }
-                _lastShow = DateTime.UtcNow;
-                BeginInvoke((Action)(() => { if (Visible) { Activate(); SetForegroundWindow(Handle); } }));
+                Activate();
+                Invalidate();
             };
             Size ps = menu.GetPreferredSize(Size.Empty); Rectangle w = Screen.FromControl(this).WorkingArea;
             int mx = Math.Max(w.Left + 2, Math.Min(w.Right - ps.Width - 2, Left + Width / 2 - ps.Width / 2));
@@ -408,14 +433,15 @@ namespace MacVolumeMinimal
             menu.Show(new Point(mx, my));
         }
 
-        void SetVol(float v)
+        void SetVol(float v, bool pop)
         {
             _vol = Math.Max(0f, Math.Min(1f, v)); _muted = _vol <= 0.002f;
             Audio.SetVolume(_vol); if (_muted) Audio.SetMute(true);
             Invalidate(); if (Changed != null) Changed();
+            if (pop && !_muted && (DateTime.UtcNow - _lastPop).TotalMilliseconds > 80) { _lastPop = DateTime.UtcNow; PopSound.Play(); }
         }
 
-        void SetFromY(int y) { SetVol(1f - (Math.Max(TopY, Math.Min(BotY, y)) - TopY) / (float)(BotY - TopY)); }
+        void SetFromY(int y, bool pop) { SetVol(1f - (Math.Max(TopY, Math.Min(BotY, y)) - TopY) / (float)(BotY - TopY), pop); }
 
         protected override void OnDeactivate(EventArgs e)
         {
@@ -425,25 +451,26 @@ namespace MacVolumeMinimal
             _drag = _hoverSlider = _hoverBtn = false; Hide();
         }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hoverSlider = _hoverBtn = false; Invalidate(); }
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); SetVol(_vol + (e.Delta > 0 ? 0.04f : -0.04f)); }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (_drag && e.Button == MouseButtons.Left) { _drag = false; Capture = false; SetFromY(e.Y); } }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); SetVol(_vol + (e.Delta > 0 ? 0.04f : -0.04f), true); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (_drag && e.Button == MouseButtons.Left) { _drag = false; Capture = false; SetFromY(e.Y, true); } }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e); if (e.Button != MouseButtons.Left) return;
             if (e.Y <= BtnH)
             {
-                if ((DateTime.UtcNow - _lastMenuClose).TotalMilliseconds < 250) return;
+                if (_suppressMenuOpen && (DateTime.UtcNow - _lastMenuClose).TotalMilliseconds < 400) { _suppressMenuOpen = false; return; }
+                _suppressMenuOpen = false;
                 ShowDevices();
                 return;
             }
-            _drag = true; Capture = true; SetFromY(e.Y);
+            _drag = true; Capture = true; SetFromY(e.Y, false);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (_drag) { SetFromY(e.Y); return; }
+            if (_drag) { SetFromY(e.Y, false); return; }
             bool b = e.Y <= BtnH, s = !b;
             if (b != _hoverBtn || s != _hoverSlider) { _hoverBtn = b; _hoverSlider = s; Cursor = b ? Cursors.Hand : Cursors.Default; Invalidate(); }
         }
@@ -452,8 +479,8 @@ namespace MacVolumeMinimal
         {
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Escape) Hide();
-            else if (e.KeyCode == Keys.Up) SetVol(_vol + 0.05f);
-            else if (e.KeyCode == Keys.Down) SetVol(_vol - 0.05f);
+            else if (e.KeyCode == Keys.Up) SetVol(_vol + 0.05f, true);
+            else if (e.KeyCode == Keys.Down) SetVol(_vol - 0.05f, true);
             else if (e.KeyCode == Keys.M) { _muted = !_muted; Audio.SetMute(_muted); Invalidate(); if (Changed != null) Changed(); }
         }
 
